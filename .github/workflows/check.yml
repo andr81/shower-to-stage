@@ -17,4 +17,6 @@ jobs:
         working-directory: web
       - run: npx playwright install --with-deps chromium && node tests/site.mjs chromium
         working-directory: web
+      - run: node tests/words.mjs
+        working-directory: web
       - run: docker build .
