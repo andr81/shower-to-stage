@@ -1,13 +1,16 @@
 import { isHit, type Judged } from "./take";
-import { frameAt, noteName, pitchBetween, pitchRange, type Song, type Voice, type Word } from "./song";
+import { noteName, pitchRange, type Song } from "./song";
+import { placeWords, type PlacedWord } from "./words";
 
 const PIXELS_PER_SECOND = 170;
 const PLAYHEAD = 0.3;
 const WORD_FONT = "600 19px 'Avenir Next', 'Segoe UI', system-ui, sans-serif";
-/** A gap in singing shorter than this does not break the line. */
-const BRIDGE_FRAMES = 3;
-/** A jump larger than this in one frame is a change of source, not singing: we do not connect the line. */
-const JUMP_SEMITONES = 5;
+/** The strip with the words above the notes, and the height of a row in it. */
+const WORDS_HEIGHT = 56, ROW_HEIGHT = 24;
+/** The singer may drift this far from the middle of the note within it, semitones. */
+const SAME_NOTE = 2;
+/** Shorter misses are slides between notes and slips of the pitch detector, not worth showing, seconds. */
+const SHORTEST_MISS = 0.05;
 /** Voice points further apart than this are not connected: nobody sang between them. */
 const MAX_GAP_SECONDS = 0.05;
 
@@ -30,21 +33,6 @@ function prepare(canvas: HTMLCanvasElement) {
   return { ctx, width, height };
 }
 
-/** Draws the confident or the uncertain part of the line between frames from..to; the line breaks at pauses. */
-function strokePitch(ctx: CanvasRenderingContext2D, song: Song, voice: Voice, sure: 0 | 1, from: number, to: number, x: (t: number) => number, y: (m: number) => number) {
-  ctx.beginPath();
-  let gap = Infinity, previous = 0;
-  for (let i = Math.max(0, from); i <= Math.min(to, voice.pitch.length - 1); i++) {
-    const midi = voice.pitch[i];
-    if (midi == null || voice.sure[i] !== sure) { gap++; continue; }
-    const px = x(song.firstFrame + i * song.frame);
-    if (gap > BRIDGE_FRAMES || Math.abs(midi - previous) > JUMP_SEMITONES) ctx.moveTo(px, y(midi)); else ctx.lineTo(px, y(midi));
-    gap = 0;
-    previous = midi;
-  }
-  ctx.stroke();
-}
-
 /** What to show about the person's voice: what was sung, the live point and a hint where to move. */
 export interface Singer {
   /** Which voice's part they sing. */
@@ -58,23 +46,16 @@ export interface Singer {
 
 export class Lane {
   private readonly range: [number, number];
-  private readonly words: (Word & { midi: number })[];
+  private readonly words: PlacedWord[];
   private readonly colors = {
     grid: css("--grid"), text: css("--text"), dim: css("--dim"), past: css("--past"), hit: css("--hit"), miss: css("--miss"),
   };
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly song: Song) {
     this.range = pitchRange(song);
-    let last = (this.range[0] + this.range[1]) / 2;
-    this.words = song.lines.flatMap((line) => line.words).map((word) => {
-      // The label stands at the start of the word, so the pitch is that of its first syllable too.
-      const heights = word.voices.map((n) => {
-        const voice = song.voices[n]!;
-        return pitchBetween(song, voice, word.start, Math.min(word.end, word.start + 0.3)) ?? pitchBetween(song, voice, word.start, word.end);
-      }).filter((v) => v !== null);
-      if (heights.length) last = Math.max(...heights);
-      return { ...word, midi: last };
-    });
+    const ctx = canvas.getContext("2d")!;
+    ctx.font = WORD_FONT;
+    this.words = placeWords(song.lines.flatMap((line) => line.words), PIXELS_PER_SECOND, (text) => ctx.measureText(text).width);
   }
 
   /** How many seconds of the song are visible to the left and right of the cursor. */
@@ -87,7 +68,7 @@ export class Lane {
     const { ctx, width, height } = prepare(this.canvas);
     const { song, colors } = this;
     const [low, high] = this.range;
-    const top = 40, bottom = 16;
+    const top = WORDS_HEIGHT + 14, bottom = 16;
     const step = (height - top - bottom) / (high - low);
     const head = width * PLAYHEAD;
     const x = (t: number) => head + (t - now) * PIXELS_PER_SECOND;
@@ -105,79 +86,65 @@ export class Lane {
       if (step * 2 > 13 || m % 12 === 0) ctx.fillText(noteName(m), 8, y(m) - 8);
     }
 
-    const noteHeight = Math.max(8, Math.min(22, step * 1.3));
-    const nowFrame = frameAt(song, now);
-    ctx.lineJoin = ctx.lineCap = "round";
-    song.voices.forEach((voice, n) => {
+    // Bars stand exactly on the semitones: small deviations of the singer only get in the way of reading the melody.
+    const barHeight = Math.max(5, Math.min(16, step * 0.8));
+    // The part being sung goes last: in a low window the bars of a duet may touch.
+    const order = song.voices.map((_, n) => n).sort((a, b) => Number(a === singer?.voice) - Number(b === singer?.voice));
+    for (const n of order) {
+      const voice = song.voices[n]!;
       const color = voiceColor([n]);
       // The second singer's part recedes into the background when singing the first one's.
       const weight = singer && singer.voice !== n ? 0.35 : 1;
-      ctx.fillStyle = color;
       for (const note of voice.notes) {
         if (note.end < from || note.start > to) continue;
-        const active = note.start <= now && now < note.end;
-        ctx.globalAlpha = (active ? 0.55 : note.end < now ? 0.12 : 0.26) * (note.sure ? 1 : 0.5) * weight;
+        const left = x(note.start), width = Math.max(5, (note.end - note.start) * PIXELS_PER_SECOND - 2), barY = y(Math.round(note.midi)) - barHeight / 2;
+        const past = note.end < now, active = note.start <= now && !past;
         ctx.beginPath();
-        ctx.roundRect(x(note.start), y(note.midi) - noteHeight / 2, Math.max(4, (note.end - note.start) * PIXELS_PER_SECOND - 2), noteHeight, noteHeight / 2);
+        ctx.roundRect(left, barY, width, barHeight, Math.min(width, barHeight) / 2);
+        ctx.fillStyle = past ? colors.past : color;
+        ctx.globalAlpha = (active ? 1 : past ? 0.45 : 0.7) * (note.sure ? 1 : 0.5) * weight;
         ctx.fill();
-      }
-      ctx.strokeStyle = color;
-      for (const sure of [0, 1] as const) {
-        ctx.lineWidth = sure ? 3 : 1.5;
-        ctx.globalAlpha = (sure ? 0.35 : 0.2) * weight;
-        strokePitch(ctx, song, voice, sure, frameAt(song, from), nowFrame, x, y);
-        ctx.globalAlpha = (sure ? 1 : 0.5) * weight;
-        strokePitch(ctx, song, voice, sure, nowFrame, frameAt(song, to), x, y);
+        if (singer?.voice !== n) continue;
+        // What was hit fills the bar. A late end of the previous note also counts as a hit, but it does not belong to this bar.
+        const hits = stretches(singer.line, ({ time, midi, off }) =>
+          off !== null && isHit(off) && time >= note.start && time <= note.end && Math.abs(midi - off - note.midi) <= SAME_NOTE ? 1 : null);
+        ctx.save();
+        ctx.clip();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = colors.hit;
+        for (const [start, end] of hits) ctx.fillRect(x(start), barY, x(end) - x(start), barHeight);
+        ctx.restore();
       }
       ctx.globalAlpha = 1;
-    });
+    }
 
+    ctx.fillStyle = colors.grid;
+    ctx.fillRect(0, WORDS_HEIGHT, width, 1);
     ctx.font = WORD_FONT;
-    let previous = { right: -Infinity, y: 0 };
+    const shift = head - now * PIXELS_PER_SECOND;
     for (const word of this.words) {
-      if (word.end < from - 1 || word.start > to) continue;
-      const left = x(word.start);
-      let wordY = y(word.midi) - noteHeight / 2 - 16;
-      // Neighboring words at the same pitch must not overlap.
-      if (left < previous.right + 5 && Math.abs(wordY - previous.y) < 22) wordY = previous.y - 22;
-      wordY = Math.max(12, wordY);
+      if (word.right + shift < 0 || word.left + shift > width) continue;
       ctx.fillStyle = word.end < now ? colors.past : word.start <= now || song.voices.length > 1 ? voiceColor(word.voices) : colors.text;
-      ctx.fillText(word.text, left, wordY);
-      previous = { right: left + ctx.measureText(word.text).width, y: wordY };
+      ctx.fillText(word.text, word.left + shift, WORDS_HEIGHT - 16 - word.row * ROW_HEIGHT);
     }
 
     ctx.fillStyle = colors.text;
     ctx.globalAlpha = 0.35;
     ctx.fillRect(head - 1, 0, 2, height);
     ctx.globalAlpha = 1;
-    song.voices.forEach((voice, n) => {
-      const current = voice.pitch[nowFrame];
-      if (current == null) return;
-      ctx.fillStyle = voiceColor([n]);
-      ctx.beginPath();
-      ctx.arc(head, y(current), singer ? 6 : 9, 0, Math.PI * 2);
-      ctx.fill();
-    });
     if (singer) this.drawSinger(ctx, singer, x, y, head);
   }
 
   private drawSinger(ctx: CanvasRenderingContext2D, singer: Singer, x: (t: number) => number, y: (m: number) => number, head: number): void {
     const { colors } = this;
     const color = (off: number | null) => (off === null ? colors.dim : isHit(off) ? colors.hit : colors.miss);
-    ctx.lineWidth = 5;
-    let previous: Judged | null = null;
-    for (const point of singer.line) {
-      if (point && previous && Math.abs(point.midi - previous.midi) <= JUMP_SEMITONES && point.time - previous.time <= MAX_GAP_SECONDS) {
-        // A miss is dashed: it differs from a hit without relying on color.
-        const miss = point.off !== null && !isHit(point.off);
-        if (miss && (point.time * PIXELS_PER_SECOND) % 18 > 9) { previous = point; continue; }
-        ctx.strokeStyle = color(point.off);
-        ctx.beginPath();
-        ctx.moveTo(x(previous.time), y(previous.midi));
-        ctx.lineTo(x(point.time), y(point.midi));
-        ctx.stroke();
-      }
-      previous = point;
+    // Hits are already on the bars. Misses are thin dashes on the semitones actually sung: they differ from the bars without relying on color.
+    ctx.fillStyle = colors.miss;
+    for (const [start, end, midi] of stretches(singer.line, ({ off, midi }) => (off === null || isHit(off) ? null : Math.round(midi)))) {
+      if (end - start < SHORTEST_MISS) continue;
+      ctx.beginPath();
+      ctx.roundRect(x(start), y(midi) - 2, (end - start) * PIXELS_PER_SECOND, 4, 2);
+      ctx.fill();
     }
     if (singer.midi === null) return;
     ctx.fillStyle = color(singer.off);
@@ -193,6 +160,19 @@ export class Lane {
     ctx.fillText(singer.off < 0 ? "▲ higher" : "▼ lower", head - 20, y(singer.midi));
     ctx.textAlign = "left";
   }
+}
+
+/** Stretches of time when `value` of the person's voice stays the same; null breaks a stretch. */
+function stretches(line: (Judged | null)[], value: (point: Judged) => number | null): [start: number, end: number, value: number][] {
+  const found: [number, number, number][] = [];
+  let last: [number, number, number] | null = null;
+  for (const point of line) {
+    const now = point && value(point);
+    if (!point || now === null) { last = null; continue; }
+    if (last && last[2] === now && point.time - last[1] <= MAX_GAP_SECONDS) last[1] = point.time;
+    else found.push(last = [point.time, point.time, now]);
+  }
+  return found;
 }
 
 /** The whole song as one strip: it shows the choruses and is handy for seeking. */

@@ -41,4 +41,4 @@ python3 analyzer/pack.py data/songs/<song>
 
 ## Check before uploading
 
-Listen to the beginning, a chorus and the end on the local page ([development.md](development.md)). Words should light up with the voice, and the line should follow the singer.
+Listen to the beginning, a chorus and the end on the local page ([development.md](development.md)). Words should light up with the voice, and the bars should follow the singer.
