@@ -33,15 +33,6 @@ export const noteName = (midi: number) => `${NAMES[((midi % 12) + 12) % 12]}${Ma
 
 export const frameAt = (song: Song, time: number) => Math.round((time - song.firstFrame) / song.frame);
 
-/** Average (median) voice pitch over a section, or null if there is no voice there. */
-export function pitchBetween(song: Song, voice: Voice, start: number, end: number): number | null {
-  const values = voice.pitch
-    .slice(Math.max(0, frameAt(song, start)), Math.max(0, frameAt(song, end) + 1))
-    .filter((v): v is number => v !== null)
-    .sort((a, b) => a - b);
-  return values.length ? values[values.length >> 1]! : null;
-}
-
 /** Range for the vertical scale: without rare outliers and no narrower than an octave. */
 export function pitchRange(song: Song): [number, number] {
   const values = song.voices.flatMap((voice) => voice.pitch).filter((v): v is number => v !== null).sort((a, b) => a - b);
