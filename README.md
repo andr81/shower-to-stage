@@ -2,7 +2,7 @@
 
 **Karaoke that shows how you sing.**
 
-The page draws the singer's pitch line and puts your own voice from the microphone on top of it. You see where you hit the note and where you go too high or too low. Record a take, listen back, and sing the hard part again.
+The page draws the melody as bars, with the words above them, and puts your own voice from the microphone on top. Notes you hit are filled in; thin dashes show where you go too high or too low. Record a take, listen back, and sing the hard part again.
 
 - backing track and original vocals with separate volume, timed lyrics
 - key change without tempo change
